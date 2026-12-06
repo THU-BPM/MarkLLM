@@ -17,6 +17,7 @@
 # Description: Calculate success rate of watermark detection
 # ==========================================================
 
+import math
 from typing import List, Dict, Union
 from exceptions.exceptions import TypeMismatchException, ConfigurationError
 
@@ -158,12 +159,23 @@ class DynamicThresholdSuccessRateCalculator(BaseSuccessRateCalculator):
             if not isinstance(self.target_fpr, (float, int)) or not (0 <= self.target_fpr <= 1):
                 raise ConfigurationError("target_fpr must be a float or int within the range [0, 1].")
 
+    def _candidate_thresholds(self, inputs: List[DetectionResult]) -> List[float]:
+        """
+            Candidate thresholds for inputs sorted from the least to the most strict.
+
+            Besides the midpoints between neighbouring scores, include a threshold that
+            accepts everything and one that rejects everything, so that e.g. FPR = 0 is
+            reachable even when the highest score belongs to a non-watermarked sample.
+        """
+        lo, hi = (math.inf, -math.inf) if self.reverse else (-math.inf, math.inf)
+        mids = [(inputs[i].detect_result + inputs[i + 1].detect_result) / 2 for i in range(len(inputs) - 1)]
+        return [lo] + mids + [hi]
+
     def _find_best_threshold(self, inputs: List[DetectionResult]) -> float:
         """Find the best threshold that maximizes F1."""
         best_threshold = 0
         best_metrics = None
-        for i in range(len(inputs) - 1):
-            threshold = (inputs[i].detect_result + inputs[i + 1].detect_result) / 2
+        for threshold in self._candidate_thresholds(inputs):
             metrics = self._compute_metrics(inputs, threshold)
             if best_metrics is None or metrics['F1'] > best_metrics['F1']:
                 best_threshold = threshold
@@ -172,13 +184,11 @@ class DynamicThresholdSuccessRateCalculator(BaseSuccessRateCalculator):
 
     def _find_threshold_by_fpr(self, inputs: List[DetectionResult]) -> float:
         """Find the threshold that achieves the target FPR."""
-        threshold = 0
-        for i in range(len(inputs) - 1):
-            threshold = (inputs[i].detect_result + inputs[i + 1].detect_result) / 2
-            metrics = self._compute_metrics(inputs, threshold)
-            if metrics['FPR'] <= self.target_fpr:
-                break
-        return threshold
+        thresholds = self._candidate_thresholds(inputs)
+        for threshold in thresholds:
+            if self._compute_metrics(inputs, threshold)['FPR'] <= self.target_fpr:
+                return threshold
+        return thresholds[-1]
 
     def _find_threshold(self, inputs: List[DetectionResult]) -> float:
         """Find the threshold based on the specified rule."""
