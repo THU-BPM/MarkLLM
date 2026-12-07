@@ -132,11 +132,12 @@ class PFUtils:
 
     def get_threshold(self, n_tokens: int, alpha: float = 0.01) -> float:
         """calculate threshold for PF algorithm."""
-        if n_tokens <= self.config.ngram:
+        # n_tokens is already the number of scored tokens (the first ngram + 1 tokens are skipped
+        # in get_scores_by_t), and under H0 the summed score is Gamma(n_tokens, 1).
+        if n_tokens < 1:
             return float('inf')
 
-        k = n_tokens - self.config.ngram
-        threshold = gamma.ppf(1 - alpha, a=k, scale=1)
+        threshold = gamma.ppf(1 - alpha, a=n_tokens, scale=1)
         return threshold
 
     def get_scores_by_t(
@@ -255,11 +256,11 @@ class PF(BaseWatermark):
         """Detect watermark in the text."""
 
         scores = self.utils.get_scores_by_t(text)
-        score = self.utils.get_scores(scores)
+        # get_scores_by_t uses payload_max=0 here, so this is a single column (or 0 for no tokens)
+        score = float(np.sum(self.utils.get_scores(scores)))
         alpha = self.config.gen_kwargs.get("alpha", 0.01)
         threshold = self.utils.get_threshold(len(scores), alpha)
         result = bool(score > threshold)
-        score = float(score)
         if return_dict:
             return {"is_watermarked": result, "score": score}
         else:
