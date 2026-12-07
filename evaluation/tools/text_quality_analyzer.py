@@ -134,9 +134,10 @@ class LogDiversityAnalyzer(DirectTextQualityAnalyzer):
             prediction_results[n]["unique"] += ngram_results[n]["unique"]
             prediction_results[n]["total"] += ngram_results[n]["total"]
 
-        # Compute diversity scores for each n-gram length
+        # Compute n-gram repetition rates in percent (rep-n of Su et al., 2022),
+        # which is the scale the /100 in the product below assumes
         diversity_scores = [
-            1 - (prediction_results[n]["unique"] / prediction_results[n]["total"])
+            100 * (1 - (prediction_results[n]["unique"] / prediction_results[n]["total"]))
             for n in ngram_list
         ]
 
