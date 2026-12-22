@@ -178,3 +178,21 @@ def test_generation_detection_and_visualization_use_markllm_interfaces(tmp_path)
     assert all(
         value is None or 0 <= value <= 1 for value in visualization.highlight_values
     )
+
+
+def test_entropy_weighted_detection_keeps_the_false_positive_rate(tmp_path):
+    """Unwatermarked text must be flagged at most p_threshold of the time."""
+    watermark = _load_watermark(tmp_path)
+    generator = torch.Generator().manual_seed(0)
+    sequences = [torch.randint(0, 10**5, (101,), generator=generator) for _ in range(4000)]
+    entropies = [torch.rand(100, generator=generator).mul(5).tolist() for _ in sequences]
+    p_values = []
+    for sequence, sequence_entropies in zip(sequences, entropies):
+        watermark.utils._entropy_values = lambda input_ids, e=sequence_entropies: e
+        result = watermark.utils.score_sequence(sequence)
+        assert result.p_value_weighted is not None
+        p_values.append(result.p_value)
+
+    false_positive_rate = sum(p < 0.05 for p in p_values) / len(p_values)
+    # Taking min(p_unweighted, p_weighted) uncorrected flags 6.1% here.
+    assert false_positive_rate <= 0.055
