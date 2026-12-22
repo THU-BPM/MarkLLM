@@ -66,6 +66,8 @@ class UnigramConfig(BaseConfig):
         self.delta = self.config_dict['delta']
         self.hash_key = self.config_dict['hash_key']
         self.z_threshold = self.config_dict['z_threshold']
+        # Score each token once, as `unidetect` in the reference implementation.
+        self.ignore_repeated_ngrams = self.config_dict.get('ignore_repeated_ngrams', False)
     
     @property
     def algorithm_name(self) -> str:
@@ -108,14 +110,24 @@ class UnigramUtils:
         num_tokens_scored = len(input_ids)
         green_token_count = 0
         green_token_flags = []
+        # The green list is fixed, so every occurrence of a token has the same colour; counting repeats inflates the
+        # z-score on ordinary text, where frequent tokens recur. Repeats are marked -1 (ignored).
+        seen_tokens = set()
         for idx in range(0, len(input_ids)):
             curr_token = input_ids[idx]
+            if self.config.ignore_repeated_ngrams:
+                if int(curr_token) in seen_tokens:
+                    green_token_flags.append(-1)
+                    continue
+                seen_tokens.add(int(curr_token))
             if self.mask[curr_token] == True:
                 green_token_count += 1
                 green_token_flags.append(1)
             else:
                 green_token_flags.append(0)
 
+        if self.config.ignore_repeated_ngrams:
+            num_tokens_scored = len(seen_tokens)
         z_score = self._compute_z_score(green_token_count, num_tokens_scored)
         return z_score, green_token_flags
 

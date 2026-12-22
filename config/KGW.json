@@ -6,5 +6,6 @@
     "prefix_length": 1,
     "z_threshold": 4.0,
     "f_scheme": "time",
-    "window_scheme": "left"
+    "window_scheme": "left",
+    "ignore_repeated_ngrams": false
 }
