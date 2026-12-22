@@ -344,14 +344,19 @@ class SynonymSubstitution(TextEditor):
         words = text.split()
         num_words = len(words)
         
-        # Dictionary to cache synonyms for words
+        # Dictionary to cache, for each word, its synsets' lemma names other than the word itself
         word_synonyms = {}
 
         # First pass: Identify replaceable words and cache their synonyms
         replaceable_indices = []
         for i, word in enumerate(words):
             if word not in word_synonyms:
-                synonyms = [syn for syn in wordnet.synsets(word) if len(syn.lemmas()) > 1]
+                synonyms = []
+                for syn in wordnet.synsets(word):
+                    lemmas = [lemma.name().replace('_', ' ') for lemma in syn.lemmas()]
+                    lemmas = [lemma for lemma in lemmas if lemma.lower() != word.lower()]
+                    if lemmas:
+                        synonyms.append(lemmas)
                 word_synonyms[word] = synonyms
             if word_synonyms[word]:
                 replaceable_indices.append(i)
@@ -365,10 +370,7 @@ class SynonymSubstitution(TextEditor):
         
             # Perform replacement
             for i in indices_to_replace:
-                synonyms = word_synonyms[words[i]]
-                chosen_syn = random.choice(synonyms)
-                new_word = random.choice(chosen_syn.lemmas()[1:]).name().replace('_', ' ')
-                words[i] = new_word
+                words[i] = random.choice(random.choice(word_synonyms[words[i]]))
 
         # Join the words back into a single string
         replaced_text = ' '.join(words)
@@ -403,20 +405,29 @@ class ContextAwareSynonymSubstitution(TextEditor):
                 synonyms.add(lemma.name().replace('_', ' '))
         return list(synonyms)
 
+    def _scorable_synonyms(self, word: str):
+        """WordNet synonyms of the word, other than the word itself, that BERT can score as one token."""
+        synonyms = []
+        for synonym in self._get_synonyms_from_wordnet(word):
+            if synonym.lower() == word.lower():
+                continue
+            token_ids = self.tokenizer.encode(synonym, add_special_tokens=False)
+            if len(token_ids) == 1 and token_ids[0] != self.tokenizer.unk_token_id:
+                synonyms.append((synonym, token_ids[0]))
+        return synonyms
+
     def edit(self, text: str, reference=None):
-        """Randomly replace words with synonyms from WordNet based on the context."""
+        """Replace words with the WordNet synonym that BERT finds most likely in context."""
         words = text.split()
         num_words = len(words)
-        replaceable_indices = []
+        if num_words == 0:
+            return text
 
-        for i, word in enumerate(words):
-            if self._get_synonyms_from_wordnet(word):
-                replaceable_indices.append(i)
+        candidates = {i: self._scorable_synonyms(word) for i, word in enumerate(words)}
+        replaceable_indices = [i for i, synonyms in candidates.items() if synonyms]
 
-        num_to_replace = int(min(self.ratio, len(replaceable_indices) / num_words) * num_words)
+        num_to_replace = min(int(self.ratio * num_words), len(replaceable_indices))
         indices_to_replace = random.sample(replaceable_indices, num_to_replace)
-
-        real_replace = 0
 
         for i in indices_to_replace:
             # Create a sentence with a [MASK] token
@@ -430,11 +441,11 @@ class ContextAwareSynonymSubstitution(TextEditor):
             with torch.no_grad():
                 outputs = self.model(**inputs)
 
+            # Pick the synonym BERT finds most likely at the masked position
             predictions = outputs.logits[0, mask_position]
-            predicted_indices = torch.argsort(predictions, descending=True)
-            predicted_tokens = self.tokenizer.convert_ids_to_tokens(predicted_indices[0:1])
-            words[i] = predicted_tokens[0]
-            real_replace += 1
+            synonyms = candidates[i]
+            best = torch.argmax(predictions[[token_id for _, token_id in synonyms]]).item()
+            words[i] = synonyms[best][0]
         
         replaced_text = ' '.join(words)
 
