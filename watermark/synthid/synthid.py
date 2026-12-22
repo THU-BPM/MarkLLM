@@ -517,6 +517,21 @@ class SynthID(BaseWatermark):
         watermarked_text = self.config.generation_tokenizer.batch_decode(encoded_watermarked_text, skip_special_tokens=True)[0]
         return watermarked_text
     
+    def _scored_mask(self, encoded_text: torch.LongTensor) -> torch.Tensor:
+        """Mask of the g-value positions that detection scores: (batch, input_len - (ngram_len - 1))."""
+        eos_mask = self.logits_processor.compute_eos_token_mask(
+            input_ids=encoded_text,
+            eos_token_id=self.config.generation_tokenizer.eos_token_id
+        )[:, self.config.ngram_len - 1:]
+
+        if self.config.watermark_mode == "non-distortionary":
+            # Repeated contexts were not watermarked during generation
+            context_repetition_mask = self.logits_processor.compute_context_repetition_mask(
+                input_ids=encoded_text
+            )
+            return context_repetition_mask * eos_mask
+        return eos_mask
+
     def detect_watermark(self, text: str, return_dict: bool = True, *args, **kwargs):
         """Detect watermark in the text.
         
@@ -536,24 +551,7 @@ class SynthID(BaseWatermark):
         
         # Compute g-values for the text
         g_values = self.logits_processor.compute_g_values(encoded_text)
-        
-        # Create eos mask
-        eos_mask = self.logits_processor.compute_eos_token_mask(
-            input_ids=encoded_text,
-            eos_token_id=self.config.generation_tokenizer.eos_token_id
-        )[:, self.config.ngram_len - 1:]
-        
-        if self.config.watermark_mode == "non-distortionary":
-            # Compute context repetition mask
-            context_repetition_mask = self.logits_processor.compute_context_repetition_mask(
-                input_ids=encoded_text
-            )
-        
-            # Combine masks
-            combined_mask = context_repetition_mask * eos_mask
-        
-        elif self.config.watermark_mode == "distortionary":
-            combined_mask = eos_mask
+        combined_mask = self._scored_mask(encoded_text)
         
         # Calculate mean score
         g_values_np = g_values.cpu().numpy()
@@ -570,16 +568,25 @@ class SynthID(BaseWatermark):
             return (is_watermarked, float(score))
         
     def get_data_for_visualization(self, text: str, *args, **kwargs) -> DataForVisualization:
-        """Get data for visualization."""
-        encoded_text = self.config.generation_tokenizer(text, return_tensors="pt", add_special_tokens=False)["input_ids"][0].to(self.config.device)
-        
-        # Placeholder for visualization data generation
-        decoded_tokens = []
-        highlight_values = []
-        
-        for token_id in encoded_text:
-            token = self.config.generation_tokenizer.decode(token_id.item())
-            decoded_tokens.append(token)
-            highlight_values.append(0)  # Placeholder values
-        
+        """Get data for visualization.
+
+        Each scored token gets the mean of its g-values over the tournament layers, in [0, 1]
+        (about 0.5 without a watermark, higher with one). The first ngram_len - 1 tokens, and the
+        tokens detection skips (EOS, and repeated contexts in non-distortionary mode), get None.
+        """
+        encoded_text = self.config.generation_tokenizer(
+            text, return_tensors="pt", add_special_tokens=False
+        )["input_ids"].to(self.config.device)
+        token_ids = encoded_text[0].tolist()
+        decoded_tokens = [self.config.generation_tokenizer.decode(token_id) for token_id in token_ids]
+
+        highlight_values = [None] * min(len(token_ids), self.config.ngram_len - 1)
+        if len(token_ids) >= self.config.ngram_len:
+            g_means = self.logits_processor.compute_g_values(encoded_text)[0].float().mean(dim=-1)
+            scored = self._scored_mask(encoded_text)[0].bool()
+            highlight_values += [
+                float(value) if is_scored else None
+                for value, is_scored in zip(g_means.tolist(), scored.tolist())
+            ]
+
         return DataForVisualization(decoded_tokens, highlight_values)
