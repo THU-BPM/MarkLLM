@@ -243,10 +243,12 @@ class TextSealUtils:
                 scale = variance / mean
                 p_weighted = float(special.gammaincc(shape, weighted_sum / scale))
 
-        candidates = [p_unweighted]
+        p_value = p_unweighted
         if p_weighted is not None:
-            candidates.append(p_weighted)
-        p_value = max(min(candidates), self.config.min_p_value)
+            # The smaller of two p-values is not a p-value: under the null it falls below
+            # p_threshold about 1.5-1.8x as often. Bonferroni keeps the combined test at level.
+            p_value = min(1.0, 2 * min(p_unweighted, p_weighted))
+        p_value = max(p_value, self.config.min_p_value)
         return TextSealSequenceScore(
             p_value,
             p_unweighted,
