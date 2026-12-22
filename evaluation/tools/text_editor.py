@@ -282,7 +282,7 @@ class DipperParaphraser(TextEditor):
             
             # Tokenize the input
             final_input = self.tokenizer([final_input_text], return_tensors="pt")
-            final_input = {k: v.cuda() for k, v in final_input.items()}
+            final_input = {k: v.to(self.device) for k, v in final_input.items()}
             
             # Generate the edited text
             with torch.inference_mode():
