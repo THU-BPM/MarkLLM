@@ -40,6 +40,8 @@ class KGWConfig(BaseConfig):
         self.prefix_length = self.config_dict['prefix_length']
         self.f_scheme = self.config_dict['f_scheme']
         self.window_scheme = self.config_dict['window_scheme']
+        # Score each (context, token) pair once, as `ignore_repeated_ngrams` in the reference implementation.
+        self.ignore_repeated_ngrams = self.config_dict.get('ignore_repeated_ngrams', False)
     
     @property
     def algorithm_name(self) -> str:
@@ -136,9 +138,18 @@ class KGWUtils:
 
         green_token_count = 0
         green_token_flags = [-1 for _ in range(self.config.prefix_length)]
+        # A repeated (context, token) pair always gets the same colour, so counting it again adds no evidence but
+        # does inflate the z-score on repetitive text. Repeats are marked -1 (ignored), like the prefix.
+        seen_ngrams = set()
 
         for idx in range(self.config.prefix_length, len(input_ids)):
             curr_token = input_ids[idx]
+            if self.config.ignore_repeated_ngrams:
+                ngram = tuple(input_ids[idx - self.config.prefix_length: idx + 1].tolist())
+                if ngram in seen_ngrams:
+                    green_token_flags.append(-1)
+                    continue
+                seen_ngrams.add(ngram)
             greenlist_ids = self.get_greenlist_ids(input_ids[:idx])
             if curr_token in greenlist_ids:
                 green_token_count += 1
@@ -146,6 +157,8 @@ class KGWUtils:
             else:
                 green_token_flags.append(0)
         
+        if self.config.ignore_repeated_ngrams:
+            num_tokens_scored = len(seen_ngrams)
         z_score = self._compute_z_score(green_token_count, num_tokens_scored)
         return z_score, green_token_flags
 
